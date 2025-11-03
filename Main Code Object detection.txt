@@ -1,0 +1,124 @@
+import cv2
+import time
+import argparse
+from ultralytics import YOLO
+import os
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Real-time Object Detection with YOLOv8")
+    parser.add_argument('--source', type=str, default='0', help="Video source: 0 (webcam) or path to video file")
+    parser.add_argument('--model', type=str, default='yolov8n.pt', help="YOLOv8 model path or name (default: yolov8n.pt)")
+    parser.add_argument('--conf', type=float, default=0.35, help="Confidence threshold (0-1)")
+    parser.add_argument('--save-dir', type=str, default='outputs', help="Directory to save snapshots / recordings")
+    args = parser.parse_args()
+
+    # Prepare save directory
+    os.makedirs(args.save_dir, exist_ok=True)
+
+    # Open the video source
+    src = args.source
+    try:
+        cam_index = int(src)
+        cap = cv2.VideoCapture(cam_index)
+    except Exception:
+        cap = cv2.VideoCapture(src)
+
+    if not cap.isOpened():
+        print(f"Error: Could not open source {src}")
+        return
+
+    # Load YOLOv8 model (will download weights automatically if needed)
+    print("Loading model... (this may download weights on first run)")
+    model = YOLO(args.model)
+
+    detection_on = True
+    recording = False
+    writer = None
+    last_time = time.time()
+    fps = 0
+
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            print("End of stream or cannot fetch frame.")
+            break
+
+        start = time.time()
+
+        display = frame.copy()
+
+        if detection_on:
+            # Run inference. We use a single image prediction and then draw results using the built-in plot() helper.
+            # Using model.predict on an OpenCV BGR numpy array works. The plot() output is RGB, so convert back.
+            results = model.predict(source=[frame], imgsz=640, conf=args.conf, verbose=False)
+            # results is a list; take first
+            res = results[0]
+
+            # Use res.plot() to get annotated image (RGB) then convert to BGR for OpenCV display
+            try:
+                annotated = res.plot()
+                # ultralytics returns RGB image as numpy array
+                annotated_bgr = cv2.cvtColor(annotated, cv2.COLOR_RGB2BGR)
+                display = annotated_bgr
+            except Exception:
+                # fallback to manual drawing if plot() isn't available
+                for box in res.boxes:
+                    x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
+                    conf = float(box.conf[0])
+                    cls = int(box.cls[0])
+                    label = f"{model.names[cls]} {conf:.2f}"
+                    cv2.rectangle(display, (x1, y1), (x2, y2), (0, 255, 0), 2)
+                    cv2.putText(display, label, (x1, y1 - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
+
+        # Calculate FPS
+        end = time.time()
+        dt = end - last_time
+        if dt > 0:
+            fps = 1.0 / dt
+        last_time = end
+
+        # Overlay status text
+        status = f"Detection: {'ON' if detection_on else 'OFF'} | FPS: {fps:.1f}"
+        cv2.putText(display, status, (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+        cv2.putText(display, "s: snapshot  r: record  p: toggle detect  q/ESC: quit", (10, display.shape[0]-10),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+
+        cv2.imshow('Real-time Object Detection', display)
+
+        # Handle recording
+        if recording:
+            if writer is None:
+                fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+                out_path = os.path.join(args.save_dir, f'recording_{int(time.time())}.mp4')
+                h, w = display.shape[:2]
+                writer = cv2.VideoWriter(out_path, fourcc, 20.0, (w, h))
+                print(f"Started recording -> {out_path}")
+            writer.write(display)
+
+        # Key handling
+        key = cv2.waitKey(1) & 0xFF
+        if key == ord('q') or key == 27:
+            break
+        elif key == ord('p'):
+            detection_on = not detection_on
+        elif key == ord('s'):
+            snap_path = os.path.join(args.save_dir, f'snapshot_{int(time.time())}.jpg')
+            cv2.imwrite(snap_path, display)
+            print(f"Saved snapshot -> {snap_path}")
+        elif key == ord('r'):
+            recording = not recording
+            if not recording and writer is not None:
+                writer.release()
+                writer = None
+                print("Stopped recording and closed file.")
+
+    # Cleanup
+    cap.release()
+    if writer is not None:
+        writer.release()
+    cv2.destroyAllWindows()
+
+
+if __name__ == '__main__':
+    main()
